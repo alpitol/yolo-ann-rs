@@ -151,6 +151,8 @@ pub struct App {
     classes: Vec<String>,
     /// Label file id of each class (from a `metadata.txt`-style class file).
     class_ids: model::ClassIds,
+    /// COCO category ids/supercategories from the last COCO import, reused on export.
+    coco_cats: model::CocoCategories,
     cur_class: usize,
     anns: HashMap<String, ImageAnn>,
     selected: Option<usize>,
@@ -215,6 +217,7 @@ impl App {
             cur_untracked: false,
             classes: Vec::new(),
             class_ids: model::ClassIds::default(),
+            coco_cats: model::CocoCategories::default(),
             cur_class: 0,
             anns: HashMap::new(),
             selected: None,
@@ -358,6 +361,7 @@ impl App {
         // A new folder starts from scratch: no classes carried over from the last one.
         self.classes.clear();
         self.class_ids = model::ClassIds::default();
+        self.coco_cats = model::CocoCategories::default();
         self.cur_class = 0;
         self.classes_file = None;
         self.settings.last_classes_file = None;
@@ -432,6 +436,7 @@ impl App {
                 }
                 self.classes = c;
                 self.class_ids = ids;
+                self.coco_cats = model::CocoCategories::default();
                 self.cur_class = 0;
                 self.classes_file = Some(path.to_path_buf());
                 self.settings.last_classes_file = Some(path.to_path_buf());
@@ -900,6 +905,7 @@ impl App {
             labels_dir,
             classes: self.classes.clone(),
             class_ids: self.class_ids.clone(),
+            coco_categories: self.coco_cats.clone(),
             saved_at: backup::now_secs(),
             images,
         };
@@ -919,6 +925,7 @@ impl App {
         if self.classes.is_empty() {
             self.classes = b.classes.clone();
             self.class_ids = b.class_ids.clone();
+            self.coco_cats = b.coco_categories.clone();
         } else if classes_differ {
             self.set_warning(
                 "Warning: backup class list differs from loaded classes; class indices kept as-is",
@@ -956,6 +963,7 @@ impl App {
             Ok(imp) => {
                 self.classes = imp.categories;
                 self.class_ids = model::ClassIds::default();
+                self.coco_cats = imp.coco_categories;
                 self.cur_class = 0;
                 self.classes_file = None;
                 self.settings.last_classes_file = None;
@@ -1027,7 +1035,7 @@ impl App {
             };
             entries.push((name.clone(), w, h, self.anns[name].boxes.clone()));
         }
-        let json = model::export_coco(&self.classes, &entries);
+        let json = model::export_coco(&self.classes, &self.coco_cats, &entries);
         match model::write_atomic(path, model::coco_to_string(&json).as_bytes()) {
             Ok(()) => {
                 self.anns.values_mut().for_each(ImageAnn::mark_exported);

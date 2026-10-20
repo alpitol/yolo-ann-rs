@@ -485,11 +485,44 @@ fn find_classes_file_in(dir: &Path) -> Option<PathBuf> {
         })
 }
 
+/// Category id and supercategory of a class as read from a COCO file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CocoCategory {
+    pub id: i64,
+    #[serde(default)]
+    pub supercategory: String,
+}
+
+/// COCO categories per class index, kept from an import so that an export
+/// writes the same category ids. Empty means standard COCO: id = index + 1.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CocoCategories(pub Vec<CocoCategory>);
+
+impl CocoCategories {
+    /// Classes past the list get ids continuing after the largest known id.
+    pub fn id(&self, class: usize) -> i64 {
+        match self.0.get(class) {
+            Some(c) => c.id,
+            None => {
+                let next = self.0.iter().map(|c| c.id + 1).max().unwrap_or(1);
+                next + (class - self.0.len()) as i64
+            }
+        }
+    }
+
+    pub fn supercategory(&self, class: usize) -> &str {
+        self.0.get(class).map_or("", |c| c.supercategory.as_str())
+    }
+}
+
 pub struct CocoImport {
     /// image file name -> boxes
     pub images: HashMap<String, Vec<BBox>>,
     /// Classes from categories (sorted by id); box classes index into this.
     pub categories: Vec<String>,
+    /// Original id and supercategory of each class in `categories`.
+    pub coco_categories: CocoCategories,
     pub skipped_unknown_class: usize,
     pub skipped_unknown_image: usize,
 }
@@ -504,20 +537,34 @@ pub fn import_coco(
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let json: serde_json::Value = serde_json::from_str(&text).context("parsing COCO json")?;
 
-    let mut cats: Vec<(i64, String)> = json["categories"]
+    let mut cats: Vec<(i64, String, String)> = json["categories"]
         .as_array()
         .map(|a| {
             a.iter()
-                .filter_map(|c| Some((c["id"].as_i64()?, c["name"].as_str()?.to_string())))
+                .filter_map(|c| {
+                    Some((
+                        c["id"].as_i64()?,
+                        c["name"].as_str()?.to_string(),
+                        c["supercategory"].as_str().unwrap_or("").to_string(),
+                    ))
+                })
                 .collect()
         })
         .unwrap_or_default();
     cats.sort();
-    let categories: Vec<String> = cats.iter().map(|(_, n)| n.clone()).collect();
+    let categories: Vec<String> = cats.iter().map(|(_, n, _)| n.clone()).collect();
+    let coco_categories = CocoCategories(
+        cats.iter()
+            .map(|(id, _, s)| CocoCategory {
+                id: *id,
+                supercategory: s.clone(),
+            })
+            .collect(),
+    );
     let cat_to_class: HashMap<i64, usize> = cats
         .iter()
         .enumerate()
-        .map(|(i, (id, _))| (*id, i))
+        .map(|(i, (id, _, _))| (*id, i))
         .collect();
 
     struct Img {
@@ -581,15 +628,18 @@ pub fn import_coco(
     Ok(CocoImport {
         images: out,
         categories,
+        coco_categories,
         skipped_unknown_class,
         skipped_unknown_image,
     })
 }
 
-/// Standard COCO detection json: category id = class index + 1, image ids are
-/// 1-based in list order, pixel coordinates rounded to 0.01.
+/// COCO detection json. Category ids and supercategories come from `cats`
+/// (standard id = class index + 1 when empty), image ids are 1-based in list
+/// order, pixel coordinates rounded to 0.01.
 pub fn export_coco(
     classes: &[String],
+    cats: &CocoCategories,
     images: &[(String, u32, u32, Vec<BBox>)],
 ) -> serde_json::Value {
     use serde_json::json;
@@ -597,7 +647,7 @@ pub fn export_coco(
     let categories: Vec<_> = classes
         .iter()
         .enumerate()
-        .map(|(i, n)| json!({"id": i + 1, "name": n, "supercategory": ""}))
+        .map(|(i, n)| json!({"id": cats.id(i), "name": n, "supercategory": cats.supercategory(i)}))
         .collect();
     let mut imgs = Vec::new();
     let mut anns = Vec::new();
@@ -609,7 +659,7 @@ pub fn export_coco(
             anns.push(json!({
                 "id": anns.len() + 1,
                 "image_id": idx + 1,
-                "category_id": b.class + 1,
+                "category_id": cats.id(b.class),
                 "bbox": [x, y, bw, bh],
                 "area": r2(bw * bh),
                 "iscrowd": 0,
@@ -697,7 +747,11 @@ mod tests {
             x1: 0.5,
             y1: 1.0,
         };
-        let json = export_coco(&classes, &[("x.jpg".into(), 400, 200, vec![b])]);
+        let json = export_coco(
+            &classes,
+            &CocoCategories::default(),
+            &[("x.jpg".into(), 400, 200, vec![b])],
+        );
         let dir = std::env::temp_dir().join(format!("yolo_ann_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("c.json");
@@ -714,9 +768,54 @@ mod tests {
         let known: std::collections::HashSet<&str> = ["x.jpg"].into_iter().collect();
         let imp = import_coco(&p, &dir, &known).unwrap();
         assert_eq!(imp.categories, classes);
+        assert_eq!(imp.coco_categories.id(0), 1);
         let got = &imp.images["x.jpg"][0];
         assert_eq!(got.class, 1);
         assert!((got.x0 - 0.25).abs() < 1e-9 && (got.y1 - 1.0).abs() < 1e-9);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn coco_keeps_category_ids() {
+        let dir = std::env::temp_dir().join(format!("yolo_ann_test_ids_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("c.json");
+        std::fs::write(
+            &p,
+            r#"{"categories": [{"id": 1, "name": "b", "supercategory": "vessel"},
+                               {"id": 0, "name": "a", "supercategory": "vessel"}],
+                "images": [{"id": 7, "file_name": "x.jpg", "width": 100, "height": 100}],
+                "annotations": [{"id": 1, "image_id": 7, "category_id": 0, "bbox": [10, 10, 20, 20]},
+                                {"id": 2, "image_id": 7, "category_id": 1, "bbox": [10, 10, 20, 20]}]}"#,
+        )
+        .unwrap();
+        let known: std::collections::HashSet<&str> = ["x.jpg"].into_iter().collect();
+        let imp = import_coco(&p, &dir, &known).unwrap();
+        assert_eq!(imp.categories, ["a", "b"]);
+        let mut boxes = imp.images["x.jpg"].clone();
+        boxes.push(BBox {
+            class: 3,
+            ..boxes[0]
+        });
+        let json = export_coco(
+            &imp.categories,
+            &imp.coco_categories,
+            &[("x.jpg".into(), 100, 100, boxes)],
+        );
+        assert_eq!(
+            json["categories"],
+            serde_json::json!([
+                {"id": 0, "name": "a", "supercategory": "vessel"},
+                {"id": 1, "name": "b", "supercategory": "vessel"},
+            ])
+        );
+        let ids: Vec<_> = json["annotations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["category_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [0, 1, 3]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -16,6 +16,8 @@ pub struct Backup {
     pub classes: Vec<String>,
     #[serde(default)]
     pub class_ids: crate::model::ClassIds,
+    #[serde(default)]
+    pub coco_categories: crate::model::CocoCategories,
     /// Unix seconds.
     pub saved_at: u64,
     /// Image file name -> boxes, for every image with unsaved changes.
