@@ -3978,6 +3978,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "imagesize",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

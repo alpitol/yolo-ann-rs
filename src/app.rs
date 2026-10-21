@@ -9,6 +9,11 @@ use egui::{
     Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
 
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, WindowHandle,
+};
+
 use crate::backup::{self, Backup, Settings};
 use crate::loader::{Decoded, Loader};
 use crate::model::{self, BBox, ImageAnn};
@@ -118,6 +123,28 @@ impl FileClipboard {
     }
 }
 
+/// Raw handles of the main window, so file dialogs open as its children. Without a
+/// parent, some window managers (e.g. KDE via the xdg portal) open them behind the app.
+#[derive(Clone, Copy)]
+struct DialogParent {
+    window: RawWindowHandle,
+    display: RawDisplayHandle,
+}
+
+impl HasWindowHandle for DialogParent {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        // Safety: captured from the eframe window, which lives as long as the app.
+        Ok(unsafe { WindowHandle::borrow_raw(self.window) })
+    }
+}
+
+impl HasDisplayHandle for DialogParent {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        // Safety: as above.
+        Ok(unsafe { DisplayHandle::borrow_raw(self.display) })
+    }
+}
+
 /// An action that replaces all annotation data.
 enum Discard {
     OpenDir(PathBuf),
@@ -187,6 +214,7 @@ pub struct App {
     allow_close: bool,
     crop_job: Option<CropJob>,
     clipboard: FileClipboard,
+    dialog_parent: Option<DialogParent>,
 }
 
 impl App {
@@ -245,6 +273,7 @@ impl App {
             allow_close: false,
             crop_job: None,
             clipboard: FileClipboard::default(),
+            dialog_parent: None,
         };
 
         let dir = cfg
@@ -1148,7 +1177,8 @@ impl App {
             "yolo",
             self.labels_dir.clone().unwrap_or_else(|| self.start_dir()),
         );
-        let d = rfd::FileDialog::new()
+        let d = self
+            .file_dialog()
             .set_title(title)
             .set_directory(start)
             .pick_folder()?;
@@ -1406,8 +1436,16 @@ impl App {
 
     // -------------------------------------------------------------- dialogs
 
+    fn file_dialog(&self) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new();
+        match &self.dialog_parent {
+            Some(p) => d.set_parent(p),
+            None => d,
+        }
+    }
+
     fn dialog_open_dir(&mut self) {
-        let mut d = rfd::FileDialog::new().set_title("Open image folder");
+        let mut d = self.file_dialog().set_title("Open image folder");
         if let Some(p) = self
             .image_dir
             .as_ref()
@@ -1469,7 +1507,8 @@ impl App {
                     "Load classes.txt, *.names, metadata.txt (<id> <name>) or a data.yaml",
                 )
                 .clicked()
-                && let Some(p) = rfd::FileDialog::new()
+                && let Some(p) = self
+                    .file_dialog()
                     .set_directory(self.dialog_dir(
                         "classes",
                         self.labels_dir.clone().unwrap_or_else(|| self.start_dir()),
@@ -1529,7 +1568,8 @@ impl App {
                 .button("📥 Import COCO")
                 .on_hover_text("Replace all boxes and classes with those of a COCO json")
                 .clicked()
-                && let Some(p) = rfd::FileDialog::new()
+                && let Some(p) = self
+                    .file_dialog()
                     .set_directory(self.coco_dir())
                     .add_filter("COCO json", &["json"])
                     .pick_file()
@@ -1548,7 +1588,8 @@ impl App {
                     .and_then(|d| d.file_name())
                     .map(|n| format!("{}_HUMAN_FIXED.json", n.to_string_lossy()))
                     .unwrap_or_else(|| "bboxes_coco.json".into());
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = self
+                    .file_dialog()
                     .set_directory(self.coco_dir())
                     .set_file_name(default_name)
                     .add_filter("COCO json", &["json"])
@@ -1565,7 +1606,8 @@ impl App {
             if ui
                 .add_enabled(!cropping, egui::Button::new("Crop & Save"))
                 .clicked()
-                && let Some(p) = rfd::FileDialog::new()
+                && let Some(p) = self
+                    .file_dialog()
                     .set_title("Folder for crops")
                     .set_directory(self.dialog_dir("crops", self.start_dir()))
                     .pick_folder()
@@ -2590,8 +2632,13 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.dialog_parent = frame
+            .window_handle()
+            .and_then(|w| Ok((w.as_raw(), frame.display_handle()?.as_raw())))
+            .ok()
+            .map(|(window, display)| DialogParent { window, display });
         self.poll_loader(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {

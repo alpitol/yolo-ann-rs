@@ -13,6 +13,7 @@ eframe = { version = "0.36", default-features = false, features = ["default_font
 egui = "0.36"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 imagesize = "0.15.0"
+raw-window-handle = "0.6"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
