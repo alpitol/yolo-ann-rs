@@ -300,6 +300,29 @@ fn draw_select_move_delete_undo_save() {
     h.step();
     assert_eq!(h.state().anns["img1.png"].boxes.len(), 1, "undo restores");
 
+    // With nothing selected, Delete removes the image's only box.
+    assert_eq!(h.state().selected, None);
+    h.key_press(Key::Delete);
+    h.step();
+    assert!(
+        h.state().anns["img1.png"].boxes.is_empty(),
+        "only box deleted"
+    );
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.step();
+    assert_eq!(h.state().anns["img1.png"].boxes.len(), 1);
+
+    // With several boxes and no selection, Delete does nothing.
+    let (p0, p1) = (norm_to_screen(&h, 0.05, 0.05), norm_to_screen(&h, 0.2, 0.2));
+    drag(&mut h, p0, p1);
+    h.key_press(Key::Escape);
+    h.key_press(Key::Delete);
+    h.step();
+    assert_eq!(h.state().anns["img1.png"].boxes.len(), 2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.step();
+    assert_eq!(h.state().anns["img1.png"].boxes.len(), 1);
+
     h.key_press_modifiers(Modifiers::COMMAND, Key::S);
     h.step();
     assert!(!h.state().has_unsaved());

@@ -1382,12 +1382,18 @@ impl App {
         }
     }
 
+    /// Delete the selected box, or the only box of the image when nothing is selected.
     fn delete_selected(&mut self) {
-        let (Some(sel), Some(name)) = (self.selected, self.cur_name().map(String::from)) else {
+        let Some(name) = self.cur_name().map(String::from) else {
             return;
         };
         let Some(ann) = self.anns.get_mut(&name) else {
             return;
+        };
+        let sel = match self.selected {
+            Some(s) => s,
+            None if ann.boxes.len() == 1 && !self.hide_anns && matches!(self.drag, Drag::None) => 0,
+            None => return,
         };
         if sel < ann.boxes.len() {
             ann.snapshot();
@@ -1859,7 +1865,10 @@ impl App {
                         "previous / next class (of selected box)",
                     ),
                     ("1-9", "select class"),
-                    ("Delete / Backspace / X", "remove selected box"),
+                    (
+                        "Delete / Backspace / X",
+                        "remove selected box (or the only box)",
+                    ),
                     ("Left drag", "draw box (Shift: always draw)"),
                     ("Left click", "select box (click again to cycle overlaps)"),
                     ("Drag selected", "move; drag edges/corners to resize"),
