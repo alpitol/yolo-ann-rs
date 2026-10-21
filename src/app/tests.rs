@@ -971,6 +971,52 @@ fn failures_are_warnings() {
 }
 
 #[test]
+fn drag_moves_unselected_box_and_h_hides() {
+    let dir = make_dataset(&temp_root("drag_unselected"));
+    let mut h = harness(&dir);
+    wait_loaded(&mut h);
+    h.key_press(Key::ArrowRight);
+    wait_loaded(&mut h);
+    assert_eq!(cur_name(&h), "img2.png");
+    let orig = h.state().anns["img2.png"].boxes[0];
+    assert_eq!(h.state().selected, None);
+
+    // Dragging inside an unselected box selects and moves it instead of drawing.
+    let c = ((orig.x0 + orig.x1) / 2.0) as f32;
+    let m = ((orig.y0 + orig.y1) / 2.0) as f32;
+    let (a, b) = (norm_to_screen(&h, c, m), norm_to_screen(&h, c + 0.05, m));
+    drag(&mut h, a, b);
+    let boxes = h.state().anns["img2.png"].boxes.clone();
+    assert_eq!(boxes.len(), 1, "no new box drawn");
+    assert!((boxes[0].x0 - orig.x0 - 0.05).abs() < 0.01, "{boxes:?}");
+    assert_eq!(h.state().selected, Some(0), "moved box is selected");
+
+    // Shift+drag on a box still draws a new one.
+    h.key_press(Key::Escape);
+    h.step();
+    let c = c + 0.05;
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    let (a, b) = (
+        norm_to_screen(&h, c, m),
+        norm_to_screen(&h, c + 0.1, m + 0.1),
+    );
+    drag(&mut h, a, b);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+    assert_eq!(h.state().anns["img2.png"].boxes.len(), 2, "Shift draws");
+
+    // H toggles hiding (and deselects).
+    assert!(h.state().selected.is_some());
+    h.key_press(Key::H);
+    h.step();
+    assert!(h.state().hide_anns);
+    assert_eq!(h.state().selected, None);
+    h.key_press(Key::H);
+    h.step();
+    assert!(!h.state().hide_anns);
+}
+
+#[test]
 fn hide_annotations_blocks_editing() {
     let dir = make_dataset(&temp_root("hide_anns"));
     let mut h = harness(&dir);

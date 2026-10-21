@@ -1314,6 +1314,9 @@ impl App {
         }
         // Extra Shift is ignored by plain key matching, so Shift+Delete goes first.
         let del_image = ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Delete));
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H)) {
+            self.set_hide_anns(!self.hide_anns);
+        }
         let (right, left, up, down, del, esc, undo, redo, save, open, fit, digit) =
             ctx.input_mut(|i| {
                 let mut del = i.count_and_consume_key(Modifiers::NONE, Key::Delete)
@@ -1401,6 +1404,14 @@ impl App {
     }
 
     /// Copy the current image file to the clipboard so it can be pasted in a file manager.
+    fn set_hide_anns(&mut self, hide: bool) {
+        self.hide_anns = hide;
+        if hide {
+            self.selected = None;
+            self.drag = Drag::None;
+        }
+    }
+
     fn copy_image_file(&mut self) {
         let Some(path) = self.cur.and_then(|i| self.image_path(i)) else {
             return;
@@ -1806,14 +1817,13 @@ impl App {
             self.settings.save();
             self.apply_filters();
         }
+        let mut hide = self.hide_anns;
         if ui
-            .checkbox(&mut self.hide_anns, "Hide annotations")
-            .on_hover_text("Show the image without boxes; boxes can't be edited meanwhile")
+            .checkbox(&mut hide, "Hide annotations")
+            .on_hover_text("Show the image without boxes (H); boxes can't be edited meanwhile")
             .changed()
-            && self.hide_anns
         {
-            self.selected = None;
-            self.drag = Drag::None;
+            self.set_hide_anns(hide);
         }
         if let Some(i) = delete {
             self.confirm_delete = Some(self.images[i].clone());
@@ -1913,7 +1923,8 @@ impl App {
                     ),
                     ("Left drag", "draw box (Shift: always draw)"),
                     ("Left click", "select box (click again to cycle overlaps)"),
-                    ("Drag selected", "move; drag edges/corners to resize"),
+                    ("Drag a box", "move; drag selected edges/corners to resize"),
+                    ("H", "hide / show annotations"),
                     ("Mouse wheel", "zoom (in at cursor, out towards center)"),
                     ("Middle / right drag", "pan"),
                     ("F / Home", "reset zoom"),
@@ -2140,6 +2151,14 @@ impl App {
             )
         };
         let clamp01 = |(x, y): (f64, f64)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        // Boxes under a point, smallest first.
+        let hits_at = |boxes: &[BBox], (x, y): (f64, f64)| -> Vec<usize> {
+            let mut hits: Vec<usize> = (0..boxes.len())
+                .filter(|&i| boxes[i].normalized().contains(x, y))
+                .collect();
+            hits.sort_by(|a, b| boxes[*a].area().total_cmp(&boxes[*b].area()));
+            hits
+        };
 
         let pointer = resp.hover_pos().or(resp.interact_pointer_pos());
         self.hover_px = pointer.map(|p| {
@@ -2181,9 +2200,14 @@ impl App {
                     handle,
                     cur: b,
                 }
-            } else if let Some((idx, b)) =
-                sel.filter(|(_, b)| !shift && to_screen(b).expand(2.0).contains(origin))
+            } else if let Some((idx, b)) = sel
+                .filter(|(_, b)| !shift && to_screen(b).expand(2.0).contains(origin))
+                .or_else(|| {
+                    let hit = hits_at(&boxes, n).first().copied().filter(|_| !shift);
+                    hit.map(|i| (i, boxes[i]))
+                })
             {
+                self.selected = Some(idx);
                 Drag::Move {
                     idx,
                     start: n,
@@ -2269,12 +2293,8 @@ impl App {
             && resp.clicked_by(PointerButton::Primary)
             && let Some(p) = resp.interact_pointer_pos()
         {
-            let (x, y) = to_norm(p);
             // Smallest box first; clicking again cycles to the next overlapping one.
-            let mut hits: Vec<usize> = (0..boxes.len())
-                .filter(|&i| boxes[i].normalized().contains(x, y))
-                .collect();
-            hits.sort_by(|a, b| boxes[*a].area().total_cmp(&boxes[*b].area()));
+            let hits = hits_at(&boxes, to_norm(p));
             self.selected = match self
                 .selected
                 .and_then(|s| hits.iter().position(|h| *h == s))
@@ -2293,17 +2313,19 @@ impl App {
 
         // ---- cursor
         if let Some(p) = resp.hover_pos() {
+            let over_box = editable && !shift && !hits_at(&boxes, to_norm(p)).is_empty();
             let icon = match (self.drag, self.selected) {
                 (Drag::Move { .. }, _) => CursorIcon::Grabbing,
                 (Drag::Resize { handle, .. }, _) => handle_cursor(handle),
-                (Drag::None, Some(s)) if !shift => {
+                (Drag::None, Some(s)) if editable && !shift => {
                     let r = to_screen(&boxes[s]);
                     match hit_handle(r, p) {
-                        0 if r.contains(p) => CursorIcon::Grab,
+                        0 if r.contains(p) || over_box => CursorIcon::Grab,
                         0 => CursorIcon::Crosshair,
                         h => handle_cursor(h),
                     }
                 }
+                (Drag::None, _) if over_box => CursorIcon::Grab,
                 _ => CursorIcon::Crosshair,
             };
             ui.ctx().set_cursor_icon(icon);

@@ -54,7 +54,8 @@ cargo run --release
 | Shift+Delete | delete the current image file and its label file from disk (asks first; Enter confirms, Escape cancels) |
 | Left drag | draw box (Shift: always draw, even on top of a box) |
 | Left click | select box; click again to cycle overlapping boxes |
-| Drag selected box | move; drag its edges or corners to resize |
+| Drag a box | select and move it (the smallest box under the cursor, unless the selected box is there); drag the selected box's edges or corners to resize |
+| H | hide / show annotations |
 | Mouse wheel | zoom in at the cursor; zoom out moves the image back towards the center, so it is centered again at 100%, the minimum zoom |
 | Middle / right drag | pan |
 | F / Home | reset zoom |
@@ -67,7 +68,7 @@ cargo run --release
 
 In the image list, `*N` marks an image whose boxes were edited since the last import/export (N boxes). `[N]` marks a visited image with N boxes. Right-click an image for **Copy file name** and **Delete file…**, which after confirmation permanently deletes the image file and its label file in the labels folder, and drops the image's annotation data.
 
-**Hide annotations**, below the image list, shows the image without boxes. Box editing (drawing, selecting, undo/redo) is disabled until it is unticked. The side panel scrolls when it doesn't fit the window height.
+**Hide annotations** (H), below the image list, shows the image without boxes. Box editing (drawing, selecting, undo/redo) is disabled until it is unticked. The side panel scrolls when it doesn't fit the window height.
 
 ## Saving & backup
 
