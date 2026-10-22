@@ -56,7 +56,7 @@ cargo run --release
 | Left click | select box; click again to cycle overlapping boxes |
 | Drag a box | select and move it (the smallest box under the cursor, unless the selected box is there); drag the selected box's edges or corners to resize |
 | H | hide / show annotations |
-| Mouse wheel | zoom in at the cursor; zoom out moves the image back towards the center, so it is centered again at 100%, the minimum zoom |
+| Mouse wheel | zoom in at the cursor; zoom out moves the image back towards the center and stops at 100% (centered); one more zoom-out step shrinks the image (to at most 90%) so that box labels fit above its top edge |
 | Middle / right drag | pan |
 | F / Home | reset zoom |
 | F11 | toggle full screen (hides the window title bar) |

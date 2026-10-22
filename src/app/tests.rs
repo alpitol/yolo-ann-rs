@@ -927,13 +927,31 @@ fn zoom_in_at_cursor_zoom_out_recenters() {
         h.state().pan
     );
     wheel(&mut h, -5.0);
-    assert_eq!(h.state().zoom, 1.0, "can't zoom out past 100%");
+    assert_eq!(h.state().zoom, 1.0, "zoom out stops at 100% first");
     assert_eq!(h.state().pan, egui::Vec2::ZERO);
     let r = h.state().last_img_rect.unwrap();
     assert!(
         (r.center() - fitted.center()).length() < 0.5,
         "{r:?} vs {fitted:?}"
     );
+
+    // One further step leaves room for box labels above the image top edge.
+    wheel(&mut h, -0.1);
+    let z3 = h.state().zoom;
+    assert!(z3 < 1.0, "{z3}");
+    assert_eq!(h.state().pan, egui::Vec2::ZERO);
+    let r = h.state().last_img_rect.unwrap();
+    assert!(r.top() > fitted.top() + 10.0, "{r:?} vs {fitted:?}");
+    assert!((r.center() - fitted.center()).length() < 0.5);
+    wheel(&mut h, -5.0);
+    assert_eq!(h.state().zoom, z3, "no zoom past the overview step");
+
+    // Zooming in from there goes back to the centered 100% first.
+    h.hover_at(h.state().last_img_rect.unwrap().left_top() + egui::vec2(5.0, 5.0));
+    h.step();
+    wheel(&mut h, 5.0);
+    assert_eq!(h.state().zoom, 1.0);
+    assert_eq!(h.state().pan, egui::Vec2::ZERO);
 }
 
 #[test]

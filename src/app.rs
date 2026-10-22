@@ -49,8 +49,8 @@ fn class_color(c: usize) -> Color32 {
 
 const MIN_BOX_SCREEN_PX: f32 = 4.0;
 const BACKUP_DEBOUNCE: Duration = Duration::from_secs(2);
-const MIN_ZOOM: f32 = 1.0;
 const MAX_ZOOM: f32 = 40.0;
+const LABEL_FONT_SIZE: f32 = 13.0;
 
 enum Slot {
     Ready {
@@ -2078,7 +2078,26 @@ impl App {
         let img_px = vec2(size[0] as f32, size[1] as f32);
         let fit = (rect.width() / img_px.x).min(rect.height() / img_px.y);
 
-        // Zoom in around the cursor; zoom out towards the centered, fitted image.
+        // Below 100% there is a single overview zoom (at most 90%, so the step always
+        // exists), small enough that box labels (drawn above the box) fit above the
+        // image top edge. Recomputed every frame so it follows window resizes.
+        let label_h = painter
+            .layout_no_wrap(
+                "Ag".into(),
+                FontId::proportional(LABEL_FONT_SIZE),
+                Color32::BLACK,
+            )
+            .size()
+            .y
+            + 4.0;
+        let out_zoom = ((rect.height() - 2.0 * label_h) / (img_px.y * fit)).clamp(0.1, 0.9);
+        if self.zoom < 1.0 {
+            self.zoom = out_zoom;
+            self.pan = Vec2::ZERO;
+        }
+
+        // Zoom in around the cursor; zoom out towards the centered, fitted image, which
+        // is a stop at 100% before the one further overview step.
         if let Some(p) = resp.hover_pos() {
             // Raw wheel/pinch events instead of egui's smoothed deltas: zoom is instant.
             let line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
@@ -2101,8 +2120,25 @@ impl App {
                 }
                 f
             });
-            let (z, z2) = (self.zoom, (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM));
-            if z2 > z {
+            let z = self.zoom;
+            let z2 = if factor > 1.0 {
+                if z < 1.0 {
+                    1.0
+                } else {
+                    (z * factor).min(MAX_ZOOM)
+                }
+            } else if factor < 1.0 {
+                if z > 1.0 {
+                    (z * factor).max(1.0)
+                } else {
+                    out_zoom
+                }
+            } else {
+                z
+            };
+            if z2 <= 1.0 && factor != 1.0 {
+                self.pan = Vec2::ZERO;
+            } else if z2 > z {
                 let s = fit * z;
                 let min = rect.center() + self.pan - img_px * s / 2.0;
                 let u = (p - min) / s;
@@ -2110,8 +2146,8 @@ impl App {
                 self.pan = p.to_vec2() - u * s2 - rect.center().to_vec2() + img_px * s2 / 2.0;
             } else if z2 < z {
                 // Scaling the pan by (zoom - 1) is zooming around the one point that
-                // brings the image exactly centered at 100% (the minimum zoom).
-                self.pan *= (z2 - 1.0).max(0.0) / (z - 1.0);
+                // brings the image exactly centered at 100%.
+                self.pan *= (z2 - 1.0) / (z - 1.0);
             }
             self.zoom = z2;
         }
@@ -2333,7 +2369,7 @@ impl App {
 
         // ---- draw boxes
         let preview = self.drag_preview();
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(LABEL_FONT_SIZE);
         let mut drawn: Vec<(Rect, usize, bool)> = boxes
             .iter()
             .enumerate()
