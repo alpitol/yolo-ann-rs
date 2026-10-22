@@ -1106,7 +1106,7 @@ fn data_filter_on_unless_folder_has_no_data() {
     h.state_mut().open_dir(&empty, None, None);
     wait_loaded(&mut h);
     assert!(!h.state().filter_data);
-    assert!(h.state().settings.filter_data);
+    assert!(h.state().filter_pref);
     assert_eq!(visible_names(&h).len(), 5);
     assert_eq!(cur_name(&h), "img1.png");
 }

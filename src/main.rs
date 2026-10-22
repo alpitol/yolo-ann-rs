@@ -37,7 +37,7 @@ struct Args {
     /// Write label files automatically when leaving an image.
     #[arg(long)]
     autosave: Option<bool>,
-    /// Show only images with annotation data (`true`/`false`; default: last setting, initially true).
+    /// Show only images with annotation data (`true`/`false`; default: true; not remembered).
     #[arg(long)]
     filter_data: Option<bool>,
     /// Print the license of yolo-ann and of the third-party software it includes, then exit.

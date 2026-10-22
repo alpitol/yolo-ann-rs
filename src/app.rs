@@ -168,8 +168,11 @@ pub struct App {
     visible: Vec<usize>,
     search: String,
     /// Show only images that have annotation data (an entry in `anns`). Follows
-    /// `settings.filter_data`, but is off in a folder without annotation data.
+    /// `filter_pref`, but is off in a folder without annotation data.
     filter_data: bool,
+    /// "Filter to annotation data" choice for this run; not persisted, so every
+    /// startup begins ticked unless `--filter-data false`.
+    filter_pref: bool,
     /// Don't draw boxes; box editing is disabled meanwhile.
     hide_anns: bool,
     cur: Option<usize>,
@@ -223,10 +226,7 @@ impl App {
         if let Some(a) = cfg.autosave {
             settings.autosave_labels = a;
         }
-        if let Some(f) = cfg.filter_data {
-            settings.filter_data = f;
-        }
-        let filter_data = settings.filter_data;
+        let filter_pref = cfg.filter_data.unwrap_or(true);
         let mut app = App {
             last_img_rect: None,
             ahead: cfg.ahead,
@@ -239,7 +239,8 @@ impl App {
             images: Vec::new(),
             visible: Vec::new(),
             search: String::new(),
-            filter_data,
+            filter_data: filter_pref,
+            filter_pref,
             hide_anns: false,
             cur: None,
             cur_untracked: false,
@@ -429,7 +430,7 @@ impl App {
             }
         }
         // An empty filtered list would leave nothing to browse.
-        self.filter_data = self.settings.filter_data && !self.anns.is_empty();
+        self.filter_data = self.filter_pref && !self.anns.is_empty();
         self.compute_visible();
         if let Some(&first) = self.visible.first() {
             self.go_to(first, false);
@@ -1813,8 +1814,7 @@ impl App {
             )
             .changed()
         {
-            self.settings.filter_data = self.filter_data;
-            self.settings.save();
+            self.filter_pref = self.filter_data;
             self.apply_filters();
         }
         let mut hide = self.hide_anns;
