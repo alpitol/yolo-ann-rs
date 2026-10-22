@@ -185,6 +185,8 @@ pub struct App {
     coco_cats: model::CocoCategories,
     /// COCO image id per image name from the last COCO import or export, reused on export.
     coco_image_ids: HashMap<String, i64>,
+    /// Unused COCO fields (e.g. annotation `attributes`) from the last COCO import.
+    coco_extra: model::CocoExtra,
     cur_class: usize,
     anns: HashMap<String, ImageAnn>,
     selected: Option<usize>,
@@ -250,6 +252,7 @@ impl App {
             class_ids: model::ClassIds::default(),
             coco_cats: model::CocoCategories::default(),
             coco_image_ids: HashMap::new(),
+            coco_extra: model::CocoExtra::default(),
             cur_class: 0,
             anns: HashMap::new(),
             selected: None,
@@ -396,6 +399,7 @@ impl App {
         self.class_ids = model::ClassIds::default();
         self.coco_cats = model::CocoCategories::default();
         self.coco_image_ids.clear();
+        self.coco_extra = model::CocoExtra::default();
         self.cur_class = 0;
         self.classes_file = None;
         self.settings.last_classes_file = None;
@@ -938,6 +942,21 @@ impl App {
             .keys()
             .filter_map(|n| Some((n.clone(), *self.coco_image_ids.get(n)?)))
             .collect();
+        let coco_extra = model::CocoExtra {
+            top: self.coco_extra.top.clone(),
+            images: images
+                .keys()
+                .filter_map(|n| Some((n.clone(), self.coco_extra.images.get(n)?.clone())))
+                .collect(),
+            annotations: images
+                .values()
+                .flatten()
+                .filter_map(|b| {
+                    let id = b.id?;
+                    Some((id, self.coco_extra.annotations.get(&id)?.clone()))
+                })
+                .collect(),
+        };
         let b = Backup {
             image_dir,
             labels_dir,
@@ -945,6 +964,7 @@ impl App {
             class_ids: self.class_ids.clone(),
             coco_categories: self.coco_cats.clone(),
             coco_image_ids,
+            coco_extra,
             saved_at: backup::now_secs(),
             images,
         };
@@ -973,6 +993,16 @@ impl App {
         let known: HashSet<String> = self.images.iter().cloned().collect();
         for (name, id) in b.coco_image_ids {
             self.coco_image_ids.entry(name).or_insert(id);
+        }
+        let ex = b.coco_extra;
+        if self.coco_extra.top.is_empty() {
+            self.coco_extra.top = ex.top;
+        }
+        for (name, e) in ex.images {
+            self.coco_extra.images.entry(name).or_insert(e);
+        }
+        for (id, e) in ex.annotations {
+            self.coco_extra.annotations.entry(id).or_insert(e);
         }
         let mut n = 0;
         for (name, boxes) in b.images {
@@ -1007,6 +1037,7 @@ impl App {
                 self.class_ids = model::ClassIds::default();
                 self.coco_cats = imp.coco_categories;
                 self.coco_image_ids = imp.image_ids;
+                self.coco_extra = imp.extra;
                 self.cur_class = 0;
                 self.classes_file = None;
                 self.settings.last_classes_file = None;
@@ -1091,6 +1122,7 @@ impl App {
             &self.coco_cats,
             &mut entries,
             min_new_image_id,
+            &self.coco_extra,
         );
         match model::write_atomic(path, model::coco_to_string(&json).as_bytes()) {
             Ok(()) => {

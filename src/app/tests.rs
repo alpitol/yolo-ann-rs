@@ -453,9 +453,11 @@ fn coco_edit_and_export_keeps_ids() {
     let coco = root.join("c.json");
     std::fs::write(
         &coco,
-        r#"{"images":[{"id":42,"file_name":"img1.png","width":400,"height":200},
+        r#"{"info":{"description":"ground truth"},
+            "images":[{"id":42,"file_name":"img1.png","width":400,"height":200},
                       {"id":3,"file_name":"img2.png","width":400,"height":200}],
-            "annotations":[{"id":100,"image_id":42,"category_id":1,"bbox":[40,20,80,40]},
+            "annotations":[{"id":100,"image_id":42,"category_id":1,"bbox":[40,20,80,40],
+                            "attributes":{"source":"human"}},
                            {"id":7,"image_id":42,"category_id":1,"bbox":[200,100,80,40]},
                            {"id":50,"image_id":3,"category_id":2,"bbox":[0,0,10,10]}],
             "categories":[{"id":1,"name":"ship"},{"id":2,"name":"boat"}]}"#,
@@ -481,11 +483,22 @@ fn coco_edit_and_export_keeps_ids() {
         h.step();
     }
     assert!(h.state().anns.contains_key("img3.png"));
+    h.state_mut().write_backup(true);
+    let bp = h.state().backup_path.clone().unwrap();
+    let b = crate::backup::load_backup(&bp).expect("backup written");
+    assert_eq!(b.coco_image_ids["img1.png"], 42);
+    assert_eq!(
+        b.coco_extra.annotations[&100]["attributes"]["source"],
+        "human"
+    );
 
     let out = root.join("out.json");
     let ids = |out: &Path| {
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        assert_eq!(json["info"]["description"], "ground truth");
+        assert_eq!(json["annotations"][0]["attributes"]["source"], "human");
+        assert!(json["annotations"][1].get("attributes").is_none());
         let field = |arr: &str, k: &str| -> Vec<i64> {
             json[arr]
                 .as_array()
@@ -502,6 +515,20 @@ fn coco_edit_and_export_keeps_ids() {
         )
     };
     let expected = (vec![42, 3, 43], vec![100, 7, 101, 50], vec![42, 42, 42, 3]);
+
+    // A restart restores the ids and fields from the backup.
+    {
+        let mut h2 = harness(&dir);
+        wait_loaded(&mut h2);
+        let b = h2.state_mut().pending_restore.take().unwrap();
+        h2.state_mut().restore_backup(b);
+        h2.state_mut().anns.retain(|n, _| n == "img1.png");
+        let out = root.join("restored.json");
+        h2.state_mut().export_coco(&out);
+        let (img_ids, ann_ids, _) = ids(&out);
+        assert_eq!((img_ids, ann_ids), (vec![42], vec![100, 7, 101]));
+    }
+
     h.state_mut().export_coco(&out);
     assert_eq!(ids(&out), expected);
 

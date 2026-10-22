@@ -521,11 +521,61 @@ impl CocoCategories {
     }
 }
 
+pub type JsonMap = serde_json::Map<String, serde_json::Value>;
+
+/// Fields of COCO images and annotations that yolo-ann doesn't use (e.g.
+/// `attributes`), kept from an import and written back unchanged on export.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CocoExtra {
+    /// Top-level fields other than `images`, `annotations` and `categories`
+    /// (e.g. `info`).
+    #[serde(default)]
+    pub top: JsonMap,
+    /// By image file name.
+    #[serde(default)]
+    pub images: std::collections::BTreeMap<String, JsonMap>,
+    /// By annotation id.
+    #[serde(default)]
+    pub annotations: std::collections::BTreeMap<i64, JsonMap>,
+}
+
+const COCO_IMAGE_KEYS: &[&str] = &["id", "file_name", "width", "height"];
+/// `segmentation` is dropped: it would no longer match an edited box.
+const COCO_ANN_KEYS: &[&str] = &[
+    "id",
+    "image_id",
+    "category_id",
+    "bbox",
+    "area",
+    "iscrowd",
+    "segmentation",
+];
+
+fn extra_fields(v: &serde_json::Value, known: &[&str]) -> Option<JsonMap> {
+    let m: JsonMap = v
+        .as_object()?
+        .iter()
+        .filter(|(k, _)| !known.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!m.is_empty()).then_some(m)
+}
+
+/// Appends `extra` fields that `obj` doesn't already have.
+fn add_extra(obj: &mut serde_json::Value, extra: Option<&JsonMap>) {
+    if let (Some(o), Some(extra)) = (obj.as_object_mut(), extra) {
+        for (k, v) in extra {
+            o.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+}
+
 pub struct CocoImport {
     /// image file name -> boxes
     pub images: HashMap<String, Vec<BBox>>,
     /// image file name -> COCO image id
     pub image_ids: HashMap<String, i64>,
+    pub extra: CocoExtra,
     /// Classes from categories (sorted by id); box classes index into this.
     pub categories: Vec<String>,
     /// Original id and supercategory of each class in `categories`.
@@ -582,6 +632,10 @@ pub fn import_coco(
     let mut images: HashMap<i64, Img> = HashMap::new();
     let mut out: HashMap<String, Vec<BBox>> = HashMap::new();
     let mut image_ids: HashMap<String, i64> = HashMap::new();
+    let mut extra = CocoExtra {
+        top: extra_fields(&json, &["images", "annotations", "categories"]).unwrap_or_default(),
+        ..Default::default()
+    };
     let mut skipped_unknown_image = 0;
     for im in json["images"].as_array().into_iter().flatten() {
         let (Some(id), Some(name)) = (im["id"].as_i64(), im["file_name"].as_str()) else {
@@ -607,6 +661,9 @@ pub fn import_coco(
         }
         out.insert(name.clone(), Vec::new());
         image_ids.insert(name.clone(), id);
+        if let Some(e) = extra_fields(im, COCO_IMAGE_KEYS) {
+            extra.images.insert(name.clone(), e);
+        }
         images.insert(id, Img { name, w, h });
     }
 
@@ -626,18 +683,25 @@ pub fn import_coco(
         if v.len() != 4 || img.w <= 0.0 || img.h <= 0.0 {
             continue;
         }
+        let id = a["id"].as_i64();
+        if let Some(id) = id
+            && let Some(e) = extra_fields(a, COCO_ANN_KEYS)
+        {
+            extra.annotations.insert(id, e);
+        }
         out.get_mut(&img.name).unwrap().push(BBox {
             class: *class,
             x0: v[0] / img.w,
             y0: v[1] / img.h,
             x1: (v[0] + v[2]) / img.w,
             y1: (v[1] + v[3]) / img.h,
-            id: a["id"].as_i64(),
+            id,
         });
     }
     Ok(CocoImport {
         images: out,
         image_ids,
+        extra,
         categories,
         coco_categories,
         skipped_unknown_class,
@@ -677,12 +741,14 @@ pub fn fill_ids<'a>(ids: impl IntoIterator<Item = &'a mut Option<i64>>, min_new:
 /// COCO detection json. Category ids and supercategories come from `cats`
 /// (standard id = class index + 1 when empty), pixel coordinates rounded to 0.01.
 /// Image and annotation ids are kept; missing ones are filled in `images` (see
-/// [`fill_ids`]), new image ids being at least `min_new_image_id`.
+/// [`fill_ids`]), new image ids being at least `min_new_image_id`. Fields in
+/// `extra` are appended to the matching images and annotations.
 pub fn export_coco(
     classes: &[String],
     cats: &CocoCategories,
     images: &mut [CocoImage],
     min_new_image_id: i64,
+    extra: &CocoExtra,
 ) -> serde_json::Value {
     use serde_json::json;
     fill_ids(images.iter_mut().map(|i| &mut i.id), min_new_image_id);
@@ -702,27 +768,35 @@ pub fn export_coco(
     let mut anns = Vec::new();
     for im in images.iter() {
         let (w, h) = (im.width, im.height);
-        imgs.push(json!({"id": im.id, "file_name": im.name, "width": w, "height": h}));
+        let mut img = json!({"id": im.id, "file_name": im.name, "width": w, "height": h});
+        add_extra(&mut img, extra.images.get(&im.name));
+        imgs.push(img);
         for b in &im.boxes {
             let (x, y, bw, bh) = b.normalized().to_pixels(w, h);
             let (x, y, bw, bh) = (r2(x), r2(y), r2(bw), r2(bh));
-            anns.push(json!({
+            let mut ann = json!({
                 "id": b.id,
                 "image_id": im.id,
                 "category_id": cats.id(b.class),
                 "bbox": [x, y, bw, bh],
                 "area": r2(bw * bh),
                 "iscrowd": 0,
-            }));
+            });
+            add_extra(&mut ann, b.id.and_then(|id| extra.annotations.get(&id)));
+            anns.push(ann);
         }
     }
-    json!({
+    let mut out = json!({
         "info": {"description": format!("yolo-ann {}", env!("CARGO_PKG_VERSION"))},
         "licenses": [],
-        "categories": categories,
-        "images": imgs,
-        "annotations": anns,
-    })
+    });
+    if let Some(o) = out.as_object_mut() {
+        o.extend(extra.top.clone());
+        o.insert("categories".into(), categories.into());
+        o.insert("images".into(), imgs.into());
+        o.insert("annotations".into(), anns.into());
+    }
+    out
 }
 
 /// Readable json for a COCO file: top-level keys on their own lines and one
@@ -810,6 +884,7 @@ mod tests {
                 boxes: vec![b],
             }],
             1,
+            &CocoExtra::default(),
         );
         let dir = std::env::temp_dir().join(format!("yolo_ann_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -885,7 +960,13 @@ mod tests {
                 boxes,
             },
         ];
-        let json = export_coco(&imp.categories, &imp.coco_categories, &mut images, 1);
+        let json = export_coco(
+            &imp.categories,
+            &imp.coco_categories,
+            &mut images,
+            1,
+            &imp.extra,
+        );
         assert_eq!(
             json["categories"],
             serde_json::json!([
@@ -908,6 +989,59 @@ mod tests {
         // Filled ids are written back so the next export gives the same ids.
         assert_eq!(images[0].id, Some(8));
         assert_eq!(images[1].boxes[2].id, Some(12));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn coco_keeps_unused_fields() {
+        let dir = std::env::temp_dir().join(format!("yolo_ann_test_extra_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("c.json");
+        std::fs::write(
+            &p,
+            r#"{"info": {"description": "ground truth"},
+                "categories": [{"id": 0, "name": "a"}],
+                "images": [{"id": 7, "file_name": "x.jpg", "width": 100, "height": 100, "license": 2}],
+                "annotations": [{"id": 10, "image_id": 7, "category_id": 0, "bbox": [10, 10, 20, 20],
+                                 "area": 400, "iscrowd": 0, "segmentation": [[1, 2, 3, 4]],
+                                 "attributes": {"source": "human_audit"}},
+                                {"id": 5, "image_id": 7, "category_id": 0, "bbox": [10, 10, 20, 20]}]}"#,
+        )
+        .unwrap();
+        let known: std::collections::HashSet<&str> = ["x.jpg"].into_iter().collect();
+        let imp = import_coco(&p, &dir, &known).unwrap();
+        let mut boxes = imp.images["x.jpg"].clone();
+        boxes[0].x1 = 0.5;
+        // A copy of the box with attributes gets a new id and no attributes.
+        boxes.push(boxes[0]);
+        let json = export_coco(
+            &imp.categories,
+            &imp.coco_categories,
+            &mut [CocoImage {
+                name: "x.jpg".into(),
+                id: Some(7),
+                width: 100,
+                height: 100,
+                boxes,
+            }],
+            1,
+            &imp.extra,
+        );
+        use serde_json::json;
+        assert_eq!(json["info"], json!({"description": "ground truth"}));
+        assert_eq!(
+            json["images"][0],
+            json!({"id": 7, "file_name": "x.jpg", "width": 100, "height": 100, "license": 2})
+        );
+        let anns = json["annotations"].as_array().unwrap();
+        assert_eq!(
+            anns[0],
+            json!({"id": 10, "image_id": 7, "category_id": 0, "bbox": [10.0, 10.0, 40.0, 20.0],
+                   "area": 800.0, "iscrowd": 0, "attributes": {"source": "human_audit"}})
+        );
+        assert!(anns[1].get("attributes").is_none());
+        assert_eq!(anns[2]["id"], 11);
+        assert!(anns[2].get("attributes").is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 
