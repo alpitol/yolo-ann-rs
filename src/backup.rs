@@ -18,6 +18,9 @@ pub struct Backup {
     pub class_ids: crate::model::ClassIds,
     #[serde(default)]
     pub coco_categories: crate::model::CocoCategories,
+    /// COCO image id of the images in `images` that came from a COCO file.
+    #[serde(default)]
+    pub coco_image_ids: BTreeMap<String, i64>,
     /// Unix seconds.
     pub saved_at: u64,
     /// Image file name -> boxes, for every image with unsaved changes.

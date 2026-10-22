@@ -183,6 +183,8 @@ pub struct App {
     class_ids: model::ClassIds,
     /// COCO category ids/supercategories from the last COCO import, reused on export.
     coco_cats: model::CocoCategories,
+    /// COCO image id per image name from the last COCO import or export, reused on export.
+    coco_image_ids: HashMap<String, i64>,
     cur_class: usize,
     anns: HashMap<String, ImageAnn>,
     selected: Option<usize>,
@@ -247,6 +249,7 @@ impl App {
             classes: Vec::new(),
             class_ids: model::ClassIds::default(),
             coco_cats: model::CocoCategories::default(),
+            coco_image_ids: HashMap::new(),
             cur_class: 0,
             anns: HashMap::new(),
             selected: None,
@@ -392,6 +395,7 @@ impl App {
         self.classes.clear();
         self.class_ids = model::ClassIds::default();
         self.coco_cats = model::CocoCategories::default();
+        self.coco_image_ids.clear();
         self.cur_class = 0;
         self.classes_file = None;
         self.settings.last_classes_file = None;
@@ -930,12 +934,17 @@ impl App {
         if images.is_empty() && self.pending_restore.is_some() {
             return;
         }
+        let coco_image_ids = images
+            .keys()
+            .filter_map(|n| Some((n.clone(), *self.coco_image_ids.get(n)?)))
+            .collect();
         let b = Backup {
             image_dir,
             labels_dir,
             classes: self.classes.clone(),
             class_ids: self.class_ids.clone(),
             coco_categories: self.coco_cats.clone(),
+            coco_image_ids,
             saved_at: backup::now_secs(),
             images,
         };
@@ -962,6 +971,9 @@ impl App {
             );
         }
         let known: HashSet<String> = self.images.iter().cloned().collect();
+        for (name, id) in b.coco_image_ids {
+            self.coco_image_ids.entry(name).or_insert(id);
+        }
         let mut n = 0;
         for (name, boxes) in b.images {
             if !known.contains(&name) {
@@ -994,6 +1006,7 @@ impl App {
                 self.classes = imp.categories;
                 self.class_ids = model::ClassIds::default();
                 self.coco_cats = imp.coco_categories;
+                self.coco_image_ids = imp.image_ids;
                 self.cur_class = 0;
                 self.classes_file = None;
                 self.settings.last_classes_file = None;
@@ -1055,7 +1068,8 @@ impl App {
         }
     }
 
-    /// Exports every image with annotation data (including empty ones).
+    /// Exports every image with annotation data (including empty ones). Image and
+    /// box ids from the last COCO import or export are kept; new ones are stored.
     fn export_coco(&mut self, path: &Path) {
         let mut entries = Vec::with_capacity(self.anns.len());
         for name in self.images.iter().filter(|n| self.anns.contains_key(*n)) {
@@ -1063,11 +1077,31 @@ impl App {
                 self.set_warning(format!("Could not read size of {name}"));
                 return;
             };
-            entries.push((name.clone(), w, h, self.anns[name].boxes.clone()));
+            entries.push(model::CocoImage {
+                name: name.clone(),
+                id: self.coco_image_ids.get(name).copied(),
+                width: w,
+                height: h,
+                boxes: self.anns[name].boxes.clone(),
+            });
         }
-        let json = model::export_coco(&self.classes, &self.coco_cats, &entries);
+        let min_new_image_id = self.coco_image_ids.values().max().map_or(1, |m| m + 1);
+        let json = model::export_coco(
+            &self.classes,
+            &self.coco_cats,
+            &mut entries,
+            min_new_image_id,
+        );
         match model::write_atomic(path, model::coco_to_string(&json).as_bytes()) {
             Ok(()) => {
+                for e in entries {
+                    if let Some(id) = e.id {
+                        self.coco_image_ids.insert(e.name.clone(), id);
+                    }
+                    if let Some(ann) = self.anns.get_mut(&e.name) {
+                        ann.boxes = e.boxes;
+                    }
+                }
                 self.anns.values_mut().for_each(ImageAnn::mark_exported);
                 self.backup_gen += 1;
                 self.set_status(format!(
@@ -2013,6 +2047,7 @@ impl App {
                     y0: start.1,
                     x1: cur.0,
                     y1: cur.1,
+                    id: None,
                 }
                 .normalized(),
             )),

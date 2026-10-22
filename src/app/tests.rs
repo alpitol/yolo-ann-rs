@@ -447,6 +447,74 @@ fn coco_import_replaces_everything() {
 }
 
 #[test]
+fn coco_edit_and_export_keeps_ids() {
+    let root = temp_root("coco_ids");
+    let dir = make_dataset(&root);
+    let coco = root.join("c.json");
+    std::fs::write(
+        &coco,
+        r#"{"images":[{"id":42,"file_name":"img1.png","width":400,"height":200},
+                      {"id":3,"file_name":"img2.png","width":400,"height":200}],
+            "annotations":[{"id":100,"image_id":42,"category_id":1,"bbox":[40,20,80,40]},
+                           {"id":7,"image_id":42,"category_id":1,"bbox":[200,100,80,40]},
+                           {"id":50,"image_id":3,"category_id":2,"bbox":[0,0,10,10]}],
+            "categories":[{"id":1,"name":"ship"},{"id":2,"name":"boat"}]}"#,
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    wait_loaded(&mut h);
+    h.state_mut().import_coco(&coco);
+    h.step();
+    assert_eq!(cur_name(&h), "img1.png");
+
+    // Move box 100, draw a new box, then give img3 (not in the file) annotation data.
+    let (p0, p1) = (norm_to_screen(&h, 0.2, 0.2), norm_to_screen(&h, 0.3, 0.3));
+    drag(&mut h, p0, p1);
+    let (p0, p1) = (
+        norm_to_screen(&h, 0.75, 0.05),
+        norm_to_screen(&h, 0.95, 0.25),
+    );
+    drag(&mut h, p0, p1);
+    assert_eq!(h.state().anns["img1.png"].boxes.len(), 3);
+    for _ in 0..3 {
+        h.key_press(Key::ArrowRight);
+        h.step();
+    }
+    assert!(h.state().anns.contains_key("img3.png"));
+
+    let out = root.join("out.json");
+    let ids = |out: &Path| {
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        let field = |arr: &str, k: &str| -> Vec<i64> {
+            json[arr]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a[k].as_i64().unwrap())
+                .collect()
+        };
+        assert!((json["annotations"][0]["bbox"][0].as_f64().unwrap() - 80.0).abs() < 1.0);
+        (
+            field("images", "id"),
+            field("annotations", "id"),
+            field("annotations", "image_id"),
+        )
+    };
+    let expected = (vec![42, 3, 43], vec![100, 7, 101, 50], vec![42, 42, 42, 3]);
+    h.state_mut().export_coco(&out);
+    assert_eq!(ids(&out), expected);
+
+    // Exporting again, or re-importing and exporting, gives the same ids.
+    h.state_mut().export_coco(&out);
+    assert_eq!(ids(&out), expected);
+    h.state_mut().import_coco(&out);
+    let out2 = root.join("out2.json");
+    h.state_mut().export_coco(&out2);
+    assert_eq!(ids(&out2), expected);
+}
+
+#[test]
 fn opening_folder_clears_classes() {
     let root = temp_root("open_clears");
     let dir = make_dataset(&root);

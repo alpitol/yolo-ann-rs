@@ -19,6 +19,10 @@ pub struct BBox {
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
+    /// COCO annotation id from an import or an earlier export, kept through edits
+    /// so that a COCO export doesn't renumber annotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
 }
 
 impl BBox {
@@ -312,6 +316,7 @@ pub fn parse_yolo(text: &str, ids: &ClassIds) -> Vec<BBox> {
                 y0: cy - h / 2.0,
                 x1: cx + w / 2.0,
                 y1: cy + h / 2.0,
+                id: None,
             })
         })
         .collect()
@@ -519,6 +524,8 @@ impl CocoCategories {
 pub struct CocoImport {
     /// image file name -> boxes
     pub images: HashMap<String, Vec<BBox>>,
+    /// image file name -> COCO image id
+    pub image_ids: HashMap<String, i64>,
     /// Classes from categories (sorted by id); box classes index into this.
     pub categories: Vec<String>,
     /// Original id and supercategory of each class in `categories`.
@@ -574,6 +581,7 @@ pub fn import_coco(
     }
     let mut images: HashMap<i64, Img> = HashMap::new();
     let mut out: HashMap<String, Vec<BBox>> = HashMap::new();
+    let mut image_ids: HashMap<String, i64> = HashMap::new();
     let mut skipped_unknown_image = 0;
     for im in json["images"].as_array().into_iter().flatten() {
         let (Some(id), Some(name)) = (im["id"].as_i64(), im["file_name"].as_str()) else {
@@ -598,6 +606,7 @@ pub fn import_coco(
             (w, h) = (sz.width as f64, sz.height as f64);
         }
         out.insert(name.clone(), Vec::new());
+        image_ids.insert(name.clone(), id);
         images.insert(id, Img { name, w, h });
     }
 
@@ -623,10 +632,12 @@ pub fn import_coco(
             y0: v[1] / img.h,
             x1: (v[0] + v[2]) / img.w,
             y1: (v[1] + v[3]) / img.h,
+            id: a["id"].as_i64(),
         });
     }
     Ok(CocoImport {
         images: out,
+        image_ids,
         categories,
         coco_categories,
         skipped_unknown_class,
@@ -634,15 +645,53 @@ pub fn import_coco(
     })
 }
 
+/// An image to export to COCO. `id` and the box ids are kept when set.
+pub struct CocoImage {
+    pub name: String,
+    pub id: Option<i64>,
+    pub width: u32,
+    pub height: u32,
+    pub boxes: Vec<BBox>,
+}
+
+/// Keeps set, unique ids. Missing and duplicate ones get new ids past the largest
+/// one and at least `min_new`.
+pub fn fill_ids<'a>(ids: impl IntoIterator<Item = &'a mut Option<i64>>, min_new: i64) {
+    let ids: Vec<&mut Option<i64>> = ids.into_iter().collect();
+    let mut next = ids
+        .iter()
+        .filter_map(|i| **i)
+        .map(|i| i + 1)
+        .max()
+        .unwrap_or(1)
+        .max(min_new);
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !id.is_some_and(|v| seen.insert(v)) {
+            *id = Some(next);
+            next += 1;
+        }
+    }
+}
+
 /// COCO detection json. Category ids and supercategories come from `cats`
-/// (standard id = class index + 1 when empty), image ids are 1-based in list
-/// order, pixel coordinates rounded to 0.01.
+/// (standard id = class index + 1 when empty), pixel coordinates rounded to 0.01.
+/// Image and annotation ids are kept; missing ones are filled in `images` (see
+/// [`fill_ids`]), new image ids being at least `min_new_image_id`.
 pub fn export_coco(
     classes: &[String],
     cats: &CocoCategories,
-    images: &[(String, u32, u32, Vec<BBox>)],
+    images: &mut [CocoImage],
+    min_new_image_id: i64,
 ) -> serde_json::Value {
     use serde_json::json;
+    fill_ids(images.iter_mut().map(|i| &mut i.id), min_new_image_id);
+    fill_ids(
+        images
+            .iter_mut()
+            .flat_map(|i| i.boxes.iter_mut().map(|b| &mut b.id)),
+        1,
+    );
     let r2 = |v: f64| (v * 100.0).round() / 100.0;
     let categories: Vec<_> = classes
         .iter()
@@ -651,14 +700,15 @@ pub fn export_coco(
         .collect();
     let mut imgs = Vec::new();
     let mut anns = Vec::new();
-    for (idx, (name, w, h, boxes)) in images.iter().enumerate() {
-        imgs.push(json!({"id": idx + 1, "file_name": name, "width": w, "height": h}));
-        for b in boxes {
-            let (x, y, bw, bh) = b.normalized().to_pixels(*w, *h);
+    for im in images.iter() {
+        let (w, h) = (im.width, im.height);
+        imgs.push(json!({"id": im.id, "file_name": im.name, "width": w, "height": h}));
+        for b in &im.boxes {
+            let (x, y, bw, bh) = b.normalized().to_pixels(w, h);
             let (x, y, bw, bh) = (r2(x), r2(y), r2(bw), r2(bh));
             anns.push(json!({
-                "id": anns.len() + 1,
-                "image_id": idx + 1,
+                "id": b.id,
+                "image_id": im.id,
                 "category_id": cats.id(b.class),
                 "bbox": [x, y, bw, bh],
                 "area": r2(bw * bh),
@@ -713,6 +763,7 @@ mod tests {
             y0: 0.2,
             x1: 0.5,
             y1: 0.6,
+            id: None,
         }];
         let ids = ClassIds::default();
         let back = parse_yolo(&format_yolo(&b, &ids), &ids);
@@ -746,11 +797,19 @@ mod tests {
             y0: 0.5,
             x1: 0.5,
             y1: 1.0,
+            id: None,
         };
         let json = export_coco(
             &classes,
             &CocoCategories::default(),
-            &[("x.jpg".into(), 400, 200, vec![b])],
+            &mut [CocoImage {
+                name: "x.jpg".into(),
+                id: None,
+                width: 400,
+                height: 200,
+                boxes: vec![b],
+            }],
+            1,
         );
         let dir = std::env::temp_dir().join(format!("yolo_ann_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -776,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn coco_keeps_category_ids() {
+    fn coco_keeps_category_image_and_annotation_ids() {
         let dir = std::env::temp_dir().join(format!("yolo_ann_test_ids_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("c.json");
@@ -785,23 +844,48 @@ mod tests {
             r#"{"categories": [{"id": 1, "name": "b", "supercategory": "vessel"},
                                {"id": 0, "name": "a", "supercategory": "vessel"}],
                 "images": [{"id": 7, "file_name": "x.jpg", "width": 100, "height": 100}],
-                "annotations": [{"id": 1, "image_id": 7, "category_id": 0, "bbox": [10, 10, 20, 20]},
-                                {"id": 2, "image_id": 7, "category_id": 1, "bbox": [10, 10, 20, 20]}]}"#,
+                "annotations": [{"id": 10, "image_id": 7, "category_id": 0, "bbox": [10, 10, 20, 20]},
+                                {"id": 5, "image_id": 7, "category_id": 1, "bbox": [10, 10, 20, 20]}]}"#,
         )
         .unwrap();
         let known: std::collections::HashSet<&str> = ["x.jpg"].into_iter().collect();
         let imp = import_coco(&p, &dir, &known).unwrap();
         assert_eq!(imp.categories, ["a", "b"]);
+        assert_eq!(imp.image_ids["x.jpg"], 7);
         let mut boxes = imp.images["x.jpg"].clone();
+        assert_eq!(
+            boxes.iter().map(|b| b.id).collect::<Vec<_>>(),
+            [Some(10), Some(5)]
+        );
+        // A copy of a box (duplicate id) and a new box both get fresh ids.
         boxes.push(BBox {
             class: 3,
             ..boxes[0]
         });
-        let json = export_coco(
-            &imp.categories,
-            &imp.coco_categories,
-            &[("x.jpg".into(), 100, 100, boxes)],
-        );
+        boxes.push(BBox {
+            id: None,
+            ..boxes[1]
+        });
+        let mut images = [
+            CocoImage {
+                name: "new.jpg".into(),
+                id: None,
+                width: 100,
+                height: 100,
+                boxes: vec![BBox {
+                    id: None,
+                    ..boxes[0]
+                }],
+            },
+            CocoImage {
+                name: "x.jpg".into(),
+                id: Some(7),
+                width: 100,
+                height: 100,
+                boxes,
+            },
+        ];
+        let json = export_coco(&imp.categories, &imp.coco_categories, &mut images, 1);
         assert_eq!(
             json["categories"],
             serde_json::json!([
@@ -809,14 +893,32 @@ mod tests {
                 {"id": 1, "name": "b", "supercategory": "vessel"},
             ])
         );
-        let ids: Vec<_> = json["annotations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["category_id"].as_i64().unwrap())
-            .collect();
-        assert_eq!(ids, [0, 1, 3]);
+        let field = |arr: &str, k: &str| -> Vec<i64> {
+            json[arr]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a[k].as_i64().unwrap())
+                .collect()
+        };
+        assert_eq!(field("annotations", "category_id"), [0, 0, 1, 3, 1]);
+        assert_eq!(field("images", "id"), [8, 7]);
+        assert_eq!(field("annotations", "image_id"), [8, 7, 7, 7, 7]);
+        assert_eq!(field("annotations", "id"), [11, 10, 5, 12, 13]);
+        // Filled ids are written back so the next export gives the same ids.
+        assert_eq!(images[0].id, Some(8));
+        assert_eq!(images[1].boxes[2].id, Some(12));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fill_ids_keeps_unique_ids() {
+        let mut ids = [None, Some(4), Some(2), Some(4), None];
+        fill_ids(ids.iter_mut(), 1);
+        assert_eq!(ids, [Some(5), Some(4), Some(2), Some(6), Some(7)]);
+        let mut ids = [None, Some(2)];
+        fill_ids(ids.iter_mut(), 10);
+        assert_eq!(ids, [Some(10), Some(2)]);
     }
 
     #[test]
