@@ -1,6 +1,6 @@
 # yolo-ann-rs <img src="logo.png" width="48" alt="logo">
 
-A local Rust/egui recreation of the web tool <https://lddl.github.io/yolo-ann/> for drawing YOLO/COCO bounding boxes.
+A local Rust/egui recreation of the web tool <https://alpitol.github.io/yolo-ann/> for drawing YOLO/COCO bounding boxes.
 
 <img src="screenshot.png" alt="screenshot">
 
@@ -19,7 +19,7 @@ This application is fully vibe-coded with claude opus 5.5.
 
 ## Download
 
-Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel) and Windows (x86_64) are on the [Releases](https://github.com/alpitol/yolo-ann-rs/releases) page. Download the one for your system and run it; there is nothing to install.
+Prebuilt binaries for Linux (x86_64, aarch64), macOS (Intel; runs on Apple Silicon via Rosetta 2) and Windows (x86_64) are on the [Releases](https://github.com/alpitol/yolo-ann-rs/releases) page. Download the one for your system and run it; there is nothing to install.
 
 - **Windows**: `yolo-ann-<version>-x86_64-windows.exe`. Double-click it. The exe is not signed, so SmartScreen may warn; choose *More info* → *Run anyway*.
 - **Linux**: needs glibc 2.35 or newer (Ubuntu 22.04+) and an X11 or Wayland desktop with OpenGL. Make the file executable first: `chmod +x yolo-ann-*-linux`.
